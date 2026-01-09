@@ -1,0 +1,567 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=480, initial-scale=1.0, user-scalable=no, maximum-scale=1.0, minimum-scale=1.0">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <title>퍼즐 게임</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            background-color: #000;
+            min-height: 100vh;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+            margin: 0;
+            padding: 0;
+            touch-action: none;
+        }
+
+        /* 480x800 화면 최적화 */
+        @media screen and (max-width: 480px) {
+            .puzzle-piece {
+                cursor: default;
+            }
+        }
+
+
+
+        .game-container {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+        }
+
+        .puzzle-piece {
+            cursor: grab;
+            position: absolute;
+            z-index: 1;
+            line-height: 0;
+        }
+
+        .puzzle-piece:active {
+            cursor: grabbing;
+            z-index: 999;
+        }
+
+        .puzzle-piece.dragging {
+            opacity: 0.7;
+            z-index: 999;
+        }
+
+        .puzzle-piece:hover {
+            z-index: 10;
+        }
+
+        .puzzle-piece img {
+            display: block;
+            pointer-events: none;
+        }
+
+        /* 시작 화면 오버레이 */
+        .start-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100vw;
+            height: 100vh;
+            background-color: rgba(0, 0, 0, 0.3);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 9998;
+            transition: opacity 0.3s ease;
+        }
+
+        .start-overlay.hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+
+        /* 시작 버튼 */
+        .start-button {
+            cursor: pointer;
+            transition: transform 0.2s ease;
+            width: 30vw;
+            max-width: 250px;
+            min-width: 150px;
+            height: auto;
+        }
+
+        .start-button:hover {
+            transform: scale(1.1);
+        }
+
+        .start-button:active {
+            transform: scale(0.95);
+        }
+
+        @media screen and (max-width: 480px) {
+            .start-button {
+                width: 40vw;
+                max-width: 200px;
+            }
+        }
+
+    </style>
+</head>
+<body>
+    <div class="game-container" id="gameContainer"></div>
+    
+    <!-- 시작 화면 -->
+    <div class="start-overlay" id="startOverlay">
+        <img src="icon.png" alt="시작" class="start-button" id="startButton">
+    </div>
+
+    <script>
+        let pieces = [];
+        let draggedElement = null;
+        let offsetX = 0;
+        let offsetY = 0;
+        let inactivityTimer = null;
+        let animationId = null;
+        let isAnimating = false;
+        let gameStarted = false;
+        let screenshotTimer = null;
+
+        // 초기화
+        function init() {
+            const container = document.getElementById('gameContainer');
+            container.innerHTML = '';
+            pieces = [];
+            
+            const containerRect = container.getBoundingClientRect();
+            
+            // 13개의 이미지 생성
+            for (let i = 1; i <= 13; i++) {
+                const piece = document.createElement('div');
+                piece.className = 'puzzle-piece';
+                piece.dataset.pieceNumber = i;
+                
+                const img = document.createElement('img');
+                // HTTP/HTTPS로 접속할 때만 crossOrigin 설정 (스크린샷 기능용)
+                // file:// 프로토콜에서는 crossOrigin이 작동하지 않음
+                if (window.location.protocol === 'http:' || window.location.protocol === 'https:') {
+                    img.crossOrigin = 'anonymous';
+                    img.src = `image/${i}.png?v=2`;
+                } else {
+                    img.src = `image/${i}.png`;
+                }
+                img.alt = `Piece ${i}`;
+                
+                // 이미지 로드 후 크기 조정 및 위치 설정
+                img.onload = function() {
+                    // 화면 크기에 맞춰 스케일 조정
+                    // 480x800 화면 기준으로 최적화
+                    const screenWidth = containerRect.width || 480;
+                    const screenHeight = containerRect.height || 800;
+                    
+                    // 화면 크기에 따라 적응형 스케일 계산
+                    let scale = 0.2; // 기본값
+                    
+                    if (screenWidth <= 480) {
+                        // 작은 화면 (라즈베리파이)
+                        scale = Math.min(screenWidth / 2400, screenHeight / 4000) * 0.15;
+                    } else if (screenWidth <= 1024) {
+                        // 태블릿
+                        scale = 0.15;
+                    } else {
+                        // 데스크톱
+                        scale = 0.2;
+                    }
+                    
+                    const scaledWidth = img.naturalWidth * scale;
+                    const scaledHeight = img.naturalHeight * scale;
+                    
+                    img.style.width = `${scaledWidth}px`;
+                    img.style.height = `${scaledHeight}px`;
+                    
+                    // 완전 랜덤 위치 생성
+                    const left = Math.random() * Math.max(0, screenWidth - scaledWidth);
+                    const top = Math.random() * Math.max(0, screenHeight - scaledHeight);
+                    
+                    piece.style.left = `${left}px`;
+                    piece.style.top = `${top}px`;
+                };
+                
+                piece.appendChild(img);
+                
+                // 마우스 및 터치 드래그 이벤트
+                piece.addEventListener('mousedown', handleMouseDown);
+                piece.addEventListener('touchstart', handleTouchStart, { passive: false });
+                
+                container.appendChild(piece);
+                
+                // 랜덤 속도 추가
+                const speed = 1 + Math.random() * 2;
+                const angle = Math.random() * Math.PI * 2;
+                pieces.push({ 
+                    element: piece, 
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed
+                });
+            }
+            
+            // 초기 로드 후 바로 애니메이션 시작
+            setTimeout(() => {
+                startAnimation();
+            }, 500);
+        }
+
+        // 스크린샷 캡처 함수
+        function captureScreenshot() {
+            console.log('스크린샷 캡처 시작');
+            
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d');
+            
+            // 캔버스 크기 설정
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+            
+            // 배경 그리기
+            ctx.fillStyle = '#000';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // 모든 퍼즐 조각 이미지를 캔버스에 그리기
+            pieces.forEach(piece => {
+                const img = piece.element.querySelector('img');
+                if (img && img.complete) {
+                    const x = parseFloat(piece.element.style.left) || 0;
+                    const y = parseFloat(piece.element.style.top) || 0;
+                    const width = img.offsetWidth;
+                    const height = img.offsetHeight;
+                    
+                    try {
+                        ctx.drawImage(img, x, y, width, height);
+                    } catch (e) {
+                        console.error('이미지 그리기 실패:', e);
+                    }
+                }
+            });
+            
+            // 이미지를 다운로드
+            try {
+                const dataURL = canvas.toDataURL('image/png');
+                const link = document.createElement('a');
+                const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, -5);
+                link.download = `puzzle_${timestamp}.png`;
+                link.href = dataURL;
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+                console.log('스크린샷 다운로드 완료');
+            } catch (e) {
+                console.error('스크린샷 저장 실패:', e);
+                console.log('해결 방법: 브라우저에서 Ctrl+Shift+R (맥: Cmd+Shift+R)로 강력 새로고침을 해주세요.');
+                // 에러가 발생해도 게임은 계속 진행
+            }
+        }
+
+        // 게임 시작
+        function startGame() {
+            gameStarted = true;
+            stopAnimation(); // 애니메이션 중지
+            const startOverlay = document.getElementById('startOverlay');
+            startOverlay.classList.add('hidden');
+            
+            // 타이머 시작 (20초 후 시작 버튼 다시 표시)
+            startInactivityTimer();
+            startScreenshotTimer();
+        }
+
+        // 타이머 시작
+        function startInactivityTimer() {
+            clearTimeout(inactivityTimer);
+            inactivityTimer = setTimeout(() => {
+                startAnimation();
+                showStartButton();
+            }, 20000); // 20초
+        }
+
+        // 스크린샷 타이머 시작
+        function startScreenshotTimer() {
+            clearTimeout(screenshotTimer);
+            screenshotTimer = setTimeout(() => {
+                captureScreenshot();
+            }, 19000); // 19초 (시작 버튼 나타나기 1초 전)
+        }
+
+        // 타이머 리셋
+        function resetInactivityTimer() {
+            stopAnimation();
+            clearTimeout(screenshotTimer); // 스크린샷 타이머도 리셋
+            startInactivityTimer();
+            startScreenshotTimer();
+        }
+
+        // 시작 버튼 표시
+        function showStartButton() {
+            gameStarted = false;
+            const startOverlay = document.getElementById('startOverlay');
+            startOverlay.classList.remove('hidden');
+            clearTimeout(inactivityTimer);
+        }
+
+        // 애니메이션 시작
+        function startAnimation() {
+            if (isAnimating) return;
+            isAnimating = true;
+            animate();
+        }
+
+        // 애니메이션 중지
+        function stopAnimation() {
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+                animationId = null;
+            }
+            isAnimating = false;
+        }
+
+        // 애니메이션 루프
+        function animate() {
+            if (!isAnimating) return;
+            
+            const container = document.getElementById('gameContainer');
+            const containerRect = container.getBoundingClientRect();
+            
+            // 각 퍼즐 조각 이동
+            pieces.forEach((piece, index) => {
+                const element = piece.element;
+                const img = element.querySelector('img');
+                if (!img || !img.complete) return;
+                
+                const width = img.offsetWidth;
+                const height = img.offsetHeight;
+                
+                let x = parseFloat(element.style.left) || 0;
+                let y = parseFloat(element.style.top) || 0;
+                
+                // 위치 업데이트
+                x += piece.vx;
+                y += piece.vy;
+                
+                // 벽 충돌 감지
+                if (x <= 0 || x + width >= containerRect.width) {
+                    piece.vx *= -1;
+                    x = Math.max(0, Math.min(x, containerRect.width - width));
+                }
+                if (y <= 0 || y + height >= containerRect.height) {
+                    piece.vy *= -1;
+                    y = Math.max(0, Math.min(y, containerRect.height - height));
+                }
+                
+                // 다른 퍼즐 조각과 충돌 감지
+                pieces.forEach((otherPiece, otherIndex) => {
+                    if (index >= otherIndex) return;
+                    
+                    const otherElement = otherPiece.element;
+                    const otherImg = otherElement.querySelector('img');
+                    if (!otherImg || !otherImg.complete) return;
+                    
+                    const otherWidth = otherImg.offsetWidth;
+                    const otherHeight = otherImg.offsetHeight;
+                    let otherX = parseFloat(otherElement.style.left) || 0;
+                    let otherY = parseFloat(otherElement.style.top) || 0;
+                    
+                    // AABB 충돌 감지
+                    if (x < otherX + otherWidth &&
+                        x + width > otherX &&
+                        y < otherY + otherHeight &&
+                        y + height > otherY) {
+                        
+                        // 중심점 계산
+                        const cx = x + width / 2;
+                        const cy = y + height / 2;
+                        const ocx = otherX + otherWidth / 2;
+                        const ocy = otherY + otherHeight / 2;
+                        
+                        // 충돌 방향 계산
+                        const dx = ocx - cx;
+                        const dy = ocy - cy;
+                        const distance = Math.sqrt(dx * dx + dy * dy);
+                        
+                        if (distance > 0) {
+                            // 속도 교환 및 반사
+                            const nx = dx / distance;
+                            const ny = dy / distance;
+                            
+                            const dvx = piece.vx - otherPiece.vx;
+                            const dvy = piece.vy - otherPiece.vy;
+                            const dot = dvx * nx + dvy * ny;
+                            
+                            piece.vx -= dot * nx;
+                            piece.vy -= dot * ny;
+                            otherPiece.vx += dot * nx;
+                            otherPiece.vy += dot * ny;
+                            
+                            // 겹침 해소
+                            const overlap = (width / 2 + otherWidth / 2) - distance;
+                            if (overlap > 0) {
+                                x -= nx * overlap / 2;
+                                y -= ny * overlap / 2;
+                                otherX += nx * overlap / 2;
+                                otherY += ny * overlap / 2;
+                                
+                                otherElement.style.left = `${otherX}px`;
+                                otherElement.style.top = `${otherY}px`;
+                            }
+                        }
+                    }
+                });
+                
+                element.style.left = `${x}px`;
+                element.style.top = `${y}px`;
+            });
+            
+            animationId = requestAnimationFrame(animate);
+        }
+
+        // 마우스 다운 - 드래그 시작
+        function handleMouseDown(e) {
+            if (!gameStarted) return;
+            e.preventDefault();
+            
+            // 드래그 시작 시 애니메이션 중지
+            if (isAnimating) {
+                stopAnimation();
+            }
+            
+            // 타이머 리셋 (30초 후 다시 움직임)
+            resetInactivityTimer();
+            
+            draggedElement = e.currentTarget;
+            draggedElement.classList.add('dragging');
+            
+            const containerRect = document.getElementById('gameContainer').getBoundingClientRect();
+            const currentLeft = parseFloat(draggedElement.style.left) || 0;
+            const currentTop = parseFloat(draggedElement.style.top) || 0;
+            
+            offsetX = e.clientX - containerRect.left - currentLeft;
+            offsetY = e.clientY - containerRect.top - currentTop;
+            
+            document.addEventListener('mousemove', handleMouseMove);
+            document.addEventListener('mouseup', handleMouseUp);
+        }
+
+        // 마우스 이동 - 드래그 중
+        function handleMouseMove(e) {
+            if (draggedElement) {
+                const containerRect = document.getElementById('gameContainer').getBoundingClientRect();
+                const elementRect = draggedElement.getBoundingClientRect();
+                
+                let newX = e.clientX - containerRect.left - offsetX;
+                let newY = e.clientY - containerRect.top - offsetY;
+                
+                // 컨테이너 안에서만 이동
+                newX = Math.max(0, Math.min(newX, containerRect.width - elementRect.width));
+                newY = Math.max(0, Math.min(newY, containerRect.height - elementRect.height));
+                
+                draggedElement.style.left = `${newX}px`;
+                draggedElement.style.top = `${newY}px`;
+            }
+        }
+
+        // 마우스 업 - 드래그 종료
+        function handleMouseUp(e) {
+            if (draggedElement) {
+                draggedElement.classList.remove('dragging');
+                draggedElement = null;
+            }
+            
+            // 드래그 종료 시에도 타이머 리셋
+            resetInactivityTimer();
+            
+            document.removeEventListener('mousemove', handleMouseMove);
+            document.removeEventListener('mouseup', handleMouseUp);
+        }
+
+        // 터치 시작
+        function handleTouchStart(e) {
+            if (!gameStarted) return;
+            e.preventDefault();
+            
+            // 터치 시작 시 애니메이션 중지
+            if (isAnimating) {
+                stopAnimation();
+            }
+            
+            // 타이머 리셋 (30초 후 다시 움직임)
+            resetInactivityTimer();
+            
+            const touch = e.touches[0];
+            draggedElement = e.currentTarget;
+            draggedElement.classList.add('dragging');
+            
+            const containerRect = document.getElementById('gameContainer').getBoundingClientRect();
+            const currentLeft = parseFloat(draggedElement.style.left) || 0;
+            const currentTop = parseFloat(draggedElement.style.top) || 0;
+            
+            offsetX = touch.clientX - containerRect.left - currentLeft;
+            offsetY = touch.clientY - containerRect.top - currentTop;
+            
+            document.addEventListener('touchmove', handleTouchMove, { passive: false });
+            document.addEventListener('touchend', handleTouchEnd);
+        }
+
+        // 터치 이동
+        function handleTouchMove(e) {
+            e.preventDefault();
+            if (draggedElement) {
+                const touch = e.touches[0];
+                const containerRect = document.getElementById('gameContainer').getBoundingClientRect();
+                const elementRect = draggedElement.getBoundingClientRect();
+                
+                let newX = touch.clientX - containerRect.left - offsetX;
+                let newY = touch.clientY - containerRect.top - offsetY;
+                
+                // 컨테이너 안에서만 이동
+                newX = Math.max(0, Math.min(newX, containerRect.width - elementRect.width));
+                newY = Math.max(0, Math.min(newY, containerRect.height - elementRect.height));
+                
+                draggedElement.style.left = `${newX}px`;
+                draggedElement.style.top = `${newY}px`;
+            }
+        }
+
+        // 터치 종료
+        function handleTouchEnd(e) {
+            if (draggedElement) {
+                draggedElement.classList.remove('dragging');
+                draggedElement = null;
+            }
+            
+            // 터치 종료 시에도 타이머 리셋
+            resetInactivityTimer();
+            
+            document.removeEventListener('touchmove', handleTouchMove);
+            document.removeEventListener('touchend', handleTouchEnd);
+        }
+
+        // 시작 버튼 클릭 이벤트
+        document.getElementById('startButton').addEventListener('click', function(e) {
+            e.stopPropagation();
+            startGame();
+        });
+
+        document.getElementById('startButton').addEventListener('touchstart', function(e) {
+            e.stopPropagation();
+            e.preventDefault();
+            startGame();
+        }, { passive: false });
+
+        // 페이지 로드 시 초기화
+        window.onload = init;
+    </script>
+</body>
+</html>
